@@ -64,8 +64,9 @@ Surfaces — five beats put words on screen, and they are not interchangeable
   actor   the presenter chip.
   step    the how-to progress rail (needs 'steps.show' in the style).
 
-  Only 'say' is restylable: restyle re-composites captions over a clean master,
-  so card and cut text is already burned in and needs a re-film.
+  Only 'say' and the style's 'frame' are restylable: restyle re-composites them
+  over a clean master, so card and cut text is already burned in and needs a
+  re-film.
 
   timing.readingSpeed is MILLISECONDS PER CHARACTER — a higher number is a
   slower film.

@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { Director, bringUpSet, resolveCam } from "./director.mjs";
 import { flashcheck } from "./flash.mjs";
 import { resolveCaptionStyle } from "./caption.mjs";
-import { paintCaptionsOnto } from "./composite.mjs";
+import { composeFilm } from "./composite.mjs";
 import { SUBTITLE_FORMATS } from "./subtitles.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -186,7 +186,6 @@ export async function render(screenplayPath, { cut, style, out, quiet, overlay =
   mkdirSync(outDir, { recursive: true });
   const rawMaster = resolve(videoDir, webm);
 
-  let written;
   let master;
   let segmentsPath;
   if (overlay === "post") {
@@ -196,15 +195,16 @@ export async function render(screenplayPath, { cut, style, out, quiet, overlay =
     copyFileSync(rawMaster, master);
     segmentsPath = join(outDir, `${sp.slug}-${cutName}.segments.json`);
     writeFileSync(segmentsPath, JSON.stringify(segments, null, 2));
+  }
 
-    const { path: captioned, cleanup } = await paintCaptionsOnto(rawMaster, segments, st, { say });
-    try {
-      written = encodeOutputs(captioned, st, outDir, sp.slug, cutName, say);
-    } finally {
-      cleanup();
-    }
-  } else {
-    written = encodeOutputs(rawMaster, st, outDir, sp.slug, cutName, say);
+  // Burned captions are already in the recording, so only a frame is left to
+  // add and they shrink with the film. In post they go on after the frame.
+  const { path: composed, cleanup } = await composeFilm(rawMaster, overlay === "post" ? segments : [], st, { say });
+  let written;
+  try {
+    written = encodeOutputs(composed, st, outDir, sp.slug, cutName, say);
+  } finally {
+    cleanup();
   }
   rmSync(videoDir, { recursive: true, force: true });
 
@@ -246,7 +246,7 @@ export async function restyle(segmentsPath, { style, out, quiet, master, slug, c
   mkdirSync(outDir, { recursive: true });
 
   say(`· restyling ${segments.length} caption(s) from ${masterPath}`);
-  const { path: captioned, cleanup } = await paintCaptionsOnto(masterPath, segments, st, { say });
+  const { path: captioned, cleanup } = await composeFilm(masterPath, segments, st, { say });
   try {
     const written = encodeOutputs(captioned, st, outDir, slug ?? slugPart, cut ?? cutPart, say);
     const subtitles = writeSubtitles(segments, st, outDir, slug ?? slugPart, cut ?? cutPart, say);
