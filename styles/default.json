@@ -102,6 +102,14 @@
     "titleInk": "#e6e8ec"
   },
 
+  "frame": {
+    "$comment": "Set the film inside a border. Off by default. The canvas stays the size of encode.viewport; the film is scaled to leave `inset` pixels on every side, aspect kept, with `radius` rounding its corners. Added after filming, so `restyle` can change it. With --overlay=post the captions are laid over the frame at full size; burned captions are part of the film and shrink with it.",
+    "show": false,
+    "color": "#16181D",
+    "inset": 48,
+    "radius": 12
+  },
+
   "encode": {
     "$comment": "One recording pass, many outputs. Add entries to render more.",
     "viewport": { "width": 1000, "height": 700 },

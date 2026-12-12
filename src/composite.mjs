@@ -1,5 +1,5 @@
 /**
- * Post-compositing — draw captions ON TOP of a finished recording.
+ * Post-compositing — frame a finished recording and draw captions ON TOP of it.
  *
  * The expensive part of a demo is driving the real app through every
  * interaction. The captions are the part you restyle. So `post` mode records
@@ -63,27 +63,92 @@ export function wordSchedule(text, readingSpeed, segStart, segEnd, sweepDelay = 
   return states;
 }
 
+/* -------------------------------- the frame ------------------------------- */
+
+/**
+ * Where the film sits when the style frames it: scaled to fit inside `inset`
+ * pixels of border on every side, aspect kept, centred on a canvas that stays
+ * the size of the viewport. Null when the style has no frame. Pure.
+ *
+ * The inset and radius are clamped rather than rejected, so a style that asks
+ * for too much still produces a film.
+ */
+export function frameBox(viewport, frame) {
+  if (!frame?.show) return null;
+  const { width: W, height: H } = viewport;
+  const inset = Math.max(0, Math.min(frame.inset ?? 48, Math.floor(Math.min(W, H) / 2) - 8));
+  const k = Math.min((W - 2 * inset) / W, (H - 2 * inset) / H);
+  // Even numbers throughout: the recording is 4:2:0, where ffmpeg snaps an odd
+  // pad offset to the pixel before it and leaves a dark line down one edge.
+  const even = (n) => 2 * Math.floor(n / 2);
+  const w = even(W * k);
+  const h = even(H * k);
+  return {
+    x: even((W - w) / 2),
+    y: even((H - h) / 2),
+    w,
+    h,
+    radius: Math.max(0, Math.min(frame.radius ?? 12, Math.min(w, h) / 2)),
+    color: frame.color ?? "#16181D",
+  };
+}
+
+/**
+ * The frame as one still the size of the canvas: the frame colour everywhere,
+ * with a transparent rounded hole where the film shows through. Laid OVER the
+ * film, so the corners are rounded by covering them, which costs an overlay
+ * instead of a per-pixel alpha mask on every frame.
+ */
+async function shootFrame(page, box, file) {
+  await page.evaluate((b) => {
+    document.documentElement.style.background = "transparent";
+    document.body.style.background = "transparent";
+    const hole = document.createElement("div");
+    hole.id = "film-frame";
+    hole.style.cssText =
+      `position:fixed;left:${b.x}px;top:${b.y}px;width:${b.w}px;height:${b.h}px;` +
+      `border-radius:${b.radius}px;box-shadow:0 0 0 99999px ${b.color}`;
+    document.body.appendChild(hole);
+  }, box);
+  await page.screenshot({ path: file, omitBackground: true });
+  await page.evaluate(() => document.getElementById("film-frame").remove());
+}
+
 /* ----------------------------- the filtergraph ---------------------------- */
 
 /**
- * Build the ffmpeg `-filter_complex` that lays each caption clip over the base
- * video for its own [start, end] window. Pure — no I/O. Inputs are [0]=base
- * video, [1..N]=the clip PNGs in order. Returns null when there's nothing to draw.
+ * Build the ffmpeg `-filter_complex` that frames the base video (if `box`) and
+ * lays each caption clip over it for its own [start, end] window. Pure — no I/O.
+ * Inputs are [0]=base video, then the frame still when there is a `box`, then
+ * the clip PNGs in order. Returns null when there's nothing to draw.
+ *
+ * Captions go on after the frame, so they keep their full size and sit on the
+ * canvas rather than shrinking with the film.
  *
  * @param {{y:number,start:number,end:number}[]} clips
+ * @param {ReturnType<typeof frameBox>} [box]
+ * @param {{width:number,height:number}} [viewport] required with `box`
  */
-export function overlayFilterComplex(clips) {
-  if (!clips.length) return null;
+export function overlayFilterComplex(clips, box = null, viewport) {
+  if (!clips.length && !box) return null;
   const chains = [];
   let prev = "[0:v]";
+  let input = 1;
+  if (box) {
+    chains.push(
+      `[0:v]scale=${box.w}:${box.h}:flags=lanczos,pad=${viewport.width}:${viewport.height}:${box.x}:${box.y}[film]`,
+      `[film][${input++}:v]overlay=0:0[framed]`,
+    );
+    prev = "[framed]";
+  }
   clips.forEach((c, i) => {
     const out = i === clips.length - 1 ? "[capd]" : `[v${i}]`;
     chains.push(
-      `${prev}[${i + 1}:v]overlay=x=0:y=${c.y}:enable='between(t,${c.start.toFixed(3)},${c.end.toFixed(3)})'${out}`,
+      `${prev}[${input + i}:v]overlay=x=0:y=${c.y}:enable='between(t,${c.start.toFixed(3)},${c.end.toFixed(3)})'${out}`,
     );
     prev = out;
   });
-  return { filter: chains.join(";"), out: "[capd]" };
+  return { filter: chains.join(";"), out: prev };
 }
 
 /* ------------------------------ rasterising ------------------------------- */
@@ -190,34 +255,41 @@ export async function renderCaptionClips(page, style, segments, dir) {
 const q = (s) => `"${s}"`;
 
 /**
- * Draw `segments` onto `master` using `style`, returning the path to a captioned
- * video the encode step can read. With no segments the master is returned
- * untouched — nothing to composite.
+ * Frame `master` and draw `segments` onto it using `style`, returning the path
+ * to a video the encode step can read. With no frame and no segments the master
+ * is returned untouched — nothing to composite.
  *
  * The intermediate is lossless (ffv1) so the per-output encodes (gif palette,
  * h264) start from a clean frame, exactly as they did from the raw recording.
  */
-export async function paintCaptionsOnto(master, segments, style, { say = () => {} } = {}) {
-  if (!segments.length) return { path: master, cleanup: () => {} };
+export async function composeFilm(master, segments, style, { say = () => {} } = {}) {
+  const box = frameBox(style.encode.viewport, style.frame);
+  if (!segments.length && !box) return { path: master, cleanup: () => {} };
 
   const work = mkdtempSync(join(tmpdir(), "nolan-cap-"));
   const cleanup = () => rmSync(work, { recursive: true, force: true });
   try {
     const browser = await chromium.launch();
     const page = await browser.newPage({ viewport: style.encode.viewport });
-    const clips = await renderCaptionClips(page, style, segments, work);
+    const stills = [];
+    if (box) {
+      stills.push(join(work, "frame.png"));
+      await shootFrame(page, box, stills[0]);
+    }
+    const clips = segments.length ? await renderCaptionClips(page, style, segments, work) : [];
     await browser.close();
 
-    const graph = overlayFilterComplex(clips);
-    const captioned = join(work, "captioned.mkv");
-    const inputs = clips.map((c) => `-i ${q(c.file)}`).join(" ");
-    say(`· compositing ${segments.length} caption(s)${clips.length > segments.length ? ` (${clips.length} frames)` : ""}`);
+    const graph = overlayFilterComplex(clips, box, style.encode.viewport);
+    const composed = join(work, "composed.mkv");
+    const inputs = [...stills, ...clips.map((c) => c.file)].map((f) => `-i ${q(f)}`).join(" ");
+    if (box) say(`· framing the film (${box.w}×${box.h} on ${box.color})`);
+    if (clips.length) say(`· compositing ${segments.length} caption(s)${clips.length > segments.length ? ` (${clips.length} frames)` : ""}`);
     execSync(
       `ffmpeg -y -loglevel error -i ${q(master)} ${inputs} ` +
-        `-filter_complex ${q(graph.filter)} -map ${q(graph.out)} -c:v ffv1 ${q(captioned)}`,
+        `-filter_complex ${q(graph.filter)} -map ${q(graph.out)} -c:v ffv1 ${q(composed)}`,
       { stdio: "inherit" },
     );
-    return { path: captioned, cleanup };
+    return { path: composed, cleanup };
   } catch (err) {
     cleanup();
     throw err;

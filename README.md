@@ -191,7 +191,7 @@ Three consequences worth knowing before you write:
 - **Only `say` scales with its text**, and only `say` has a craft floor. Put
   setup in the caption bar and every caption gets longer and the linter starts
   complaining. Put it on a `card` and the caption bar stays short.
-- **Only `say` is restylable.** See [Restyle without re-filming](#restyle-without-re-filming).
+- **Only `say` and the `frame` are restylable.** See [Restyle without re-filming](#restyle-without-re-filming).
 - **`cut` is not a free title card** — it requires a `url` and performs a
   navigation. For a title over the current page, use `card`.
 
@@ -298,8 +298,8 @@ afterwards, keeping the clean master and a segment manifest next to the outputs:
 nolan demo.screenplay.json --overlay=post
 ```
 
-**Captions only.** `restyle` re-composites the caption layer over the clean
-master. Anything filmed *into* the master — a `card`, a `cut` title, the app's
+**Captions and the frame only.** `restyle` re-composites the caption layer and
+the [frame](#frame-the-film) over the clean master. Anything filmed *into* the master — a `card`, a `cut` title, the app's
 own pixels — is already burned in, so changing a card's text or a title's
 wording still needs a re-film. Worth knowing before you design a pipeline
 around cheap iteration.
@@ -353,6 +353,25 @@ one that does.
 It's burned in like the cursor, so it works in both burn and post modes, and it
 lifts clear of the caption bar automatically. (The rig is Trusted-Types-safe, so
 the bubble — and every overlay — renders even on strict sites like Google.)
+
+
+## Frame the film
+
+Set the film inside a border instead of running it edge to edge:
+
+```json
+"frame": { "show": true, "color": "#083344", "inset": 54, "radius": 10 }
+```
+
+The output stays the size of `encode.viewport`. The film is scaled to leave
+`inset` pixels on every side, keeps its aspect, and gets `radius` on its
+corners. Off by default.
+
+The frame is added after filming, so it works in both overlay modes and
+`restyle` can change it without the app. Where the captions land depends on the
+mode. With `--overlay=post` they are laid over the frame at full size, so an
+inset as tall as the caption bar puts the bar entirely in the border. Burned
+captions are part of the recording and shrink with the film.
 
 ## Demos that fail CI when they go stale
 
